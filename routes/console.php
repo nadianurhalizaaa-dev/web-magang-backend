@@ -19,6 +19,11 @@ Schedule::command('attendance:mark-absent')
     ->timezone(config('app.timezone'))
     ->withoutOverlapping();
 
+Schedule::command('participants:sync-alumni')
+    ->dailyAt('00:05')
+    ->timezone(config('app.timezone'))
+    ->withoutOverlapping();
+
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');

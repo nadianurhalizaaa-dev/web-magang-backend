@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\InternshipStatusService;
 use Illuminate\Http\Request;
 use App\Models\PeriodeMagang;
 
@@ -10,7 +11,7 @@ class PeriodeController extends Controller
 {
     public function index()
     {
-        $periodes = PeriodeMagang::with(['pendaftarans.user', 'pendaftarans.pembimbing'])->get();
+        $periodes = PeriodeMagang::with(['pendaftarans.user', 'pendaftarans.pembimbing', 'magangs'])->get();
         return response()->json(['data' => $periodes]);
     }
 
@@ -42,6 +43,8 @@ class PeriodeController extends Controller
         $periode->tanggal_mulai = $request->tanggal_mulai;
         $periode->tanggal_selesai = $request->tanggal_selesai;
         $periode->save();
+
+        InternshipStatusService::syncPeriodStatuses();
 
         return response()->json(['data' => $periode, 'message' => 'Periode berhasil diperbarui']);
     }

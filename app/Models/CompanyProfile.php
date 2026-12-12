@@ -22,5 +22,6 @@ class CompanyProfile extends Model
         'email',
         'telepon',
         'website',
+        'instagram',
     ];
 }

@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class LokasiAbsensi extends Model
 {
@@ -18,6 +19,7 @@ class LokasiAbsensi extends Model
         'longitude',
         'radius_meter',
         'is_active',
+        'pembimbing_id',
     ];
 
     protected $casts = [
@@ -25,5 +27,11 @@ class LokasiAbsensi extends Model
         'longitude' => 'float',
         'radius_meter' => 'integer',
         'is_active' => 'boolean',
+        'pembimbing_id' => 'integer',
     ];
+
+    public function pembimbing(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'pembimbing_id');
+    }
 }

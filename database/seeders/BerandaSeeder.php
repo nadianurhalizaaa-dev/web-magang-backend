@@ -21,7 +21,7 @@ class BerandaSeeder extends Seeder
         User::updateOrCreate(
             ['email' => 'admin@magang.com'],
             [
-                'name' => 'Super Administrator',
+                'name' => 'Admin',
                 'password' => Hash::make('password123'),
                 'role' => 'admin',
             ]

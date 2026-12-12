@@ -2,15 +2,18 @@
 
 use App\Http\Controllers\AbsensiController;
 use App\Http\Controllers\Api\AktivitasController as ApiAktivitasController;
+use App\Http\Controllers\Api\AttendancePolicyController;
 use App\Http\Controllers\Api\AttendanceScheduleController;
 use App\Http\Controllers\Api\AuthController as ApiAuthController;
 use App\Http\Controllers\Api\BerandaController as ApiBerandaController;
+use App\Http\Controllers\Api\KesanPesanController;
 use App\Http\Controllers\Api\LandingPageManagementController;
 use App\Http\Controllers\Api\LaporanMagangController;
 use App\Http\Controllers\Api\LogbookController;
 use App\Http\Controllers\Api\LokasiAbsensiController;
 use App\Http\Controllers\Api\MasterPenilaianController;
 use App\Http\Controllers\Api\ParticipantAccountController;
+use App\Http\Controllers\Api\PdfFinalSettingsController;
 use App\Http\Controllers\Api\PendaftaranController;
 use App\Http\Controllers\Api\PengaturanKompresiController;
 use App\Http\Controllers\Api\PenilaianController;
@@ -62,6 +65,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/admin/landing-page/profil', [LandingPageManagementController::class, 'updateProfil']);
         Route::post('/admin/landing-page/alumni', [LandingPageManagementController::class, 'storeAlumni']);
         Route::put('/admin/landing-page/alumni/{id}', [LandingPageManagementController::class, 'updateAlumni']);
+        Route::patch('/admin/landing-page/alumni/{id}/status', [LandingPageManagementController::class, 'updateAlumniStatus']);
         Route::delete('/admin/landing-page/alumni/{id}', [LandingPageManagementController::class, 'destroyAlumni']);
         Route::post('/admin/landing-page/aktivitas', [LandingPageManagementController::class, 'storeAktivitas']);
         Route::put('/admin/landing-page/aktivitas/{id}', [LandingPageManagementController::class, 'updateAktivitas']);
@@ -79,10 +83,14 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/admin/lokasi/{id}', [LokasiAbsensiController::class, 'update']);
         Route::delete('/admin/lokasi/{id}', [LokasiAbsensiController::class, 'destroy']);
         Route::patch('/admin/lokasi/{id}/toggle', [LokasiAbsensiController::class, 'toggleActive']);
+        Route::patch('/admin/lokasi/{id}/pembimbing', [LokasiAbsensiController::class, 'assignPembimbing']);
+        Route::get('/admin/pengaturan-absensi', [AttendancePolicyController::class, 'show']);
+        Route::post('/admin/pengaturan-absensi', [AttendancePolicyController::class, 'update']);
         Route::get('/admin/pengaturan-kompresi', [PengaturanKompresiController::class, 'show']);
         Route::put('/admin/pengaturan-kompresi', [PengaturanKompresiController::class, 'update']);
     });
 
+    Route::get('/pengaturan-absensi', [AttendancePolicyController::class, 'show']);
     Route::get('/pengaturan-kompresi', [PengaturanKompresiController::class, 'show']);
     Route::get('/lokasi-absensi', [LokasiAbsensiController::class, 'index']);
 
@@ -103,6 +111,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::middleware('role:pembimbing')->delete('/magang/{id}/periode', [MagangController::class, 'removeParticipantFromPeriod']);
     Route::middleware('role:admin')->group(function () {
         Route::post('/pendaftaran/{id}/status', [PendaftaranController::class, 'update']);
+        Route::delete('/pendaftaran/{id}', [PendaftaranController::class, 'destroy']);
+        Route::get('/pendaftaran/{id}/surat-balasan/preview', [PendaftaranController::class, 'previewReplyLetter']);
     });
     Route::middleware('role:peserta')->group(function () {
         Route::get('/pendaftaran/me', [PendaftaranController::class, 'myRegistration']);
@@ -110,6 +120,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/pendaftaran/me/surat-balasan/download', [PendaftaranController::class, 'downloadReplyLetter']);
         Route::post('/pendaftaran', [PendaftaranController::class, 'store']);
         Route::put('/pendaftaran/cancel', [PendaftaranController::class, 'cancelRegistration']);
+        Route::get('/kesan-pesan', [KesanPesanController::class, 'show']);
+        Route::post('/kesan-pesan', [KesanPesanController::class, 'store']);
     });
 
     // Pembimbing hanya membaca dan mengubah absensi peserta aktif yang ditugaskan.
@@ -137,8 +149,9 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/absensi-saya', [AbsensiController::class, 'myAttendance']);
     });
 
+    Route::middleware('role:admin,pembimbing')->post('/magang', [MagangController::class, 'store']);
+
     Route::middleware('role:admin')->group(function () {
-        Route::post('/magang', [MagangController::class, 'store']);
         Route::apiResource('/pembimbing', PembimbingController::class);
         Route::post('/absensi', [AbsensiController::class, 'store']);
         Route::delete('/absensi/{id}', [AbsensiController::class, 'destroy']);
@@ -146,6 +159,12 @@ Route::middleware('auth:sanctum')->group(function () {
 });
 
 Route::prefix('v1')->middleware('auth:sanctum')->group(function () {
+    Route::middleware('role:admin,pembimbing')->group(function () {
+        Route::get('/laporan-magang/pdf-assets', [PdfFinalSettingsController::class, 'show']);
+        Route::post('/laporan-magang/pdf-assets', [PdfFinalSettingsController::class, 'store']);
+        Route::get('/laporan-magang/pdf-assets/signature', [PdfFinalSettingsController::class, 'signature']);
+    });
+
     Route::middleware('role:admin,pembimbing,peserta')->group(function () {
         Route::get('/laporan-magang', [LaporanMagangController::class, 'index']);
         Route::get('/laporan-magang/{id}', [LaporanMagangController::class, 'show']);

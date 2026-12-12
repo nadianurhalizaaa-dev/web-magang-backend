@@ -9,6 +9,7 @@ use Illuminate\Mail\Mailables\Attachment;
 use Illuminate\Mail\Mailables\Content;
 use Illuminate\Mail\Mailables\Envelope;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Storage;
 
 class SuratPenerimaanMail extends Mailable
 {
@@ -16,7 +17,7 @@ class SuratPenerimaanMail extends Mailable
 
     public function __construct(
         public Pendaftaran $pendaftaran,
-        public string $fileSurat,
+        public ?string $fileSurat = null,
     ) {}
 
     public function envelope(): Envelope
@@ -38,6 +39,10 @@ class SuratPenerimaanMail extends Mailable
 
     public function attachments(): array
     {
+        if (! $this->fileSurat || ! Storage::disk('public')->exists($this->fileSurat)) {
+            return [];
+        }
+
         return [
             Attachment::fromStorageDisk('public', $this->fileSurat)
                 ->as('Surat_Penerimaan_Magang.pdf')

@@ -105,12 +105,18 @@ class LogbookController extends Controller
             'judul_kegiatan' => ['required', 'string', 'max:255'],
             'deskripsi_kegiatan' => ['required', 'string'],
             'foto_kegiatan' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:3072'],
+            'video_kegiatan' => ['nullable', 'file', 'mimes:mp4,webm,mov,avi,mkv', 'max:15360'],
             'link_video' => ['nullable', 'url:http,https', 'max:500'],
         ]);
 
         $fotoPath = null;
         if ($request->hasFile('foto_kegiatan')) {
             $fotoPath = $request->file('foto_kegiatan')->store('logbook', 'public');
+        }
+
+        $videoPath = null;
+        if ($request->hasFile('video_kegiatan')) {
+            $videoPath = $request->file('video_kegiatan')->store('logbook/videos', 'public');
         }
 
         $logbook = Logbook::create([
@@ -122,6 +128,7 @@ class LogbookController extends Controller
             'judul_kegiatan' => $validated['judul_kegiatan'],
             'deskripsi_kegiatan' => $validated['deskripsi_kegiatan'],
             'foto_kegiatan' => $fotoPath,
+            'video_kegiatan' => $videoPath,
             'link_video' => ($linkVideo = trim((string) ($validated['link_video'] ?? ''))) !== '' ? $linkVideo : null,
             'status' => 'Menunggu Verifikasi',
         ]);
@@ -156,8 +163,10 @@ class LogbookController extends Controller
             'judul_kegiatan' => ['required', 'string', 'max:255'],
             'deskripsi_kegiatan' => ['required', 'string'],
             'foto_kegiatan' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:3072'],
+            'video_kegiatan' => ['nullable', 'file', 'mimes:mp4,webm,mov,avi,mkv', 'max:15360'],
             'link_video' => ['nullable', 'url:http,https', 'max:500'],
             'remove_foto' => ['nullable', 'boolean'],
+            'remove_video' => ['nullable', 'boolean'],
         ]);
 
         if ($request->boolean('remove_foto') && $logbook->foto_kegiatan) {
@@ -170,6 +179,18 @@ class LogbookController extends Controller
                 Storage::disk('public')->delete($logbook->foto_kegiatan);
             }
             $logbook->foto_kegiatan = $request->file('foto_kegiatan')->store('logbook', 'public');
+        }
+
+        if ($request->boolean('remove_video') && $logbook->video_kegiatan) {
+            Storage::disk('public')->delete($logbook->video_kegiatan);
+            $logbook->video_kegiatan = null;
+        }
+
+        if ($request->hasFile('video_kegiatan')) {
+            if ($logbook->video_kegiatan) {
+                Storage::disk('public')->delete($logbook->video_kegiatan);
+            }
+            $logbook->video_kegiatan = $request->file('video_kegiatan')->store('logbook/videos', 'public');
         }
 
         $logbook->fill([
@@ -214,6 +235,9 @@ class LogbookController extends Controller
 
         if ($logbook->foto_kegiatan) {
             Storage::disk('public')->delete($logbook->foto_kegiatan);
+        }
+        if ($logbook->video_kegiatan) {
+            Storage::disk('public')->delete($logbook->video_kegiatan);
         }
 
         $logbook->delete();

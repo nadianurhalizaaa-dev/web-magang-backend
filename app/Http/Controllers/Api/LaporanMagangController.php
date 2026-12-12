@@ -6,9 +6,11 @@ use App\Http\Controllers\Controller;
 use App\Models\LaporanMagang;
 use App\Models\Pendaftaran;
 use App\Models\RiwayatRevisiLaporan;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 
@@ -79,7 +81,10 @@ class LaporanMagangController extends Controller
         $validator = Validator::make($request->all(), [
             'judul_laporan' => 'required|string|max:255',
             'kategori_laporan' => 'required|in:Individu,Kelompok',
-            'link_google_doc' => 'required|url|max:255',
+            'link_google_doc' => 'nullable|required_without:file_laporan_pdf|url|max:255',
+            'file_laporan_pdf' => 'nullable|file|mimes:pdf|max:51200',
+        ], [
+            'link_google_doc.required_without' => 'Mohon isi link Google Docs atau unggah file PDF laporan.',
         ]);
 
         if ($validator->fails()) {
@@ -101,19 +106,26 @@ class LaporanMagangController extends Controller
             ], 403);
         }
 
+        $storedPdfPath = '';
+        if ($request->hasFile('file_laporan_pdf')) {
+            $storedPdfPath = (string) $request->file('file_laporan_pdf')->store("laporan/{$request->user()->id}", 'public');
+        }
+
         $laporan = LaporanMagang::create([
             'id_peserta' => $request->user()->id,
             'judul_laporan' => $request->judul_laporan,
             'kategori_laporan' => $request->kategori_laporan,
-            'file_laporan_pdf' => null,
-            'link_google_doc' => $request->link_google_doc,
+            'file_laporan_pdf' => $storedPdfPath,
+            'link_google_doc' => $request->link_google_doc ?: null,
             'tgl_submit' => now(),
             'status_laporan' => 'Menunggu Review',
         ]);
 
         return response()->json([
             'success' => true,
-            'message' => 'Tautan laporan Google Docs berhasil disimpan',
+            'message' => $storedPdfPath !== ''
+                ? 'Laporan dan file PDF berhasil disimpan'
+                : 'Tautan laporan Google Docs berhasil disimpan',
             'data' => $laporan
         ], 201);
     }
@@ -223,13 +235,6 @@ class LaporanMagangController extends Controller
             ], 403);
         }
 
-        if ($laporan->status_laporan !== 'Selesai') {
-            return response()->json([
-                'success' => false,
-                'message' => 'PDF dari Google Docs hanya dapat dibuat setelah laporan berstatus Selesai.',
-            ], 422);
-        }
-
         $googleDocLink = $laporan->riwayatRevisi->first()?->link_google_doc
             ?: $laporan->link_google_doc;
         $fileId = $this->googleDriveFileId($googleDocLink);
@@ -244,7 +249,7 @@ class LaporanMagangController extends Controller
         if (! $pdf) {
             return response()->json([
                 'success' => false,
-                'message' => 'PDF gagal diambil. Pastikan dokumen dapat diakses melalui tautan dan dibagikan dengan izin yang sesuai.',
+                'message' => 'PDF dari Google Docs belum dapat diambil otomatis (dokumen belum dibuka untuk akses publik). Anda tidak perlu mengubah pengaturan Google Docs — silakan pilih file PDF laporan langsung dari perangkat Anda.',
             ], 422);
         }
 
@@ -352,8 +357,18 @@ class LaporanMagangController extends Controller
         return null;
     }
 
+    private function ensureFinalPdfColumnExists(): void
+    {
+        if (! Schema::hasColumn('laporan_magang', 'file_pdf_final')) {
+            Schema::table('laporan_magang', function (Blueprint $table) {
+                $table->string('file_pdf_final')->nullable()->after('file_laporan_pdf');
+            });
+        }
+    }
+
     public function saveFinalPdf(Request $request, $id)
     {
+        $this->ensureFinalPdfColumnExists();
         $validator = Validator::make($request->all(), [
             'file' => 'required|file|mimes:pdf|max:51200',
         ]);
@@ -387,13 +402,6 @@ class LaporanMagangController extends Controller
             ], 403);
         }
 
-        if (! in_array($laporan->status_laporan, ['Disetujui', 'Selesai'], true)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'PDF final hanya dapat dibuat setelah laporan disetujui.',
-            ], 422);
-        }
-
         $newPath = $request->file('file')->store("laporan/{$laporan->id_peserta}/final", 'public');
         if (! is_string($newPath) || $newPath === '') {
             return response()->json([
@@ -405,6 +413,9 @@ class LaporanMagangController extends Controller
         $oldPath = $laporan->file_pdf_final;
         try {
             $laporan->file_pdf_final = $newPath;
+            if ($laporan->status_laporan !== 'Selesai') {
+                $laporan->status_laporan = 'Disetujui';
+            }
             $laporan->save();
         } catch (\Throwable $exception) {
             Storage::disk('public')->delete($newPath);
@@ -527,6 +538,7 @@ class LaporanMagangController extends Controller
             ], 403);
         }
 
+        $this->ensureFinalPdfColumnExists();
         $oldFinalPdfPath = $laporan->file_pdf_final;
         $data = DB::transaction(function () use ($request, $laporan) {
             $laporan->file_pdf_final = null;

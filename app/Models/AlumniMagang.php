@@ -12,10 +12,17 @@ class AlumniMagang extends Model
     protected $table = 'alumni_magang';
 
     protected $fillable = [
+        'user_id',
         'nama',
         'asal_instansi',
         'jurusan',
         'periode_magang',
         'kesan_pesan',
+        'status',
     ];
+
+    public function user()
+    {
+        return $this->belongsTo(User::class, 'user_id');
+    }
 }

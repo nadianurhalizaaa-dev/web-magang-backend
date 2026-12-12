@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\LaporanMagang;
+use App\Models\MasterPenilaian;
 use App\Models\Pendaftaran;
 use App\Models\Penilaian;
 use Illuminate\Http\Request;
@@ -168,21 +169,74 @@ class PenilaianController extends Controller
      */
     public function store(Request $request)
     {
-        $validator = Validator::make($request->all(), [
+        $baseValidator = Validator::make($request->all(), [
             'id_peserta' => 'required|integer|exists:users,id',
             'id_laporan_magang' => 'nullable|integer|exists:laporan_magang,id_laporan',
-            'rincian_nilai' => 'required|array|size:5',
-            'rincian_nilai.ketertiban_awal' => 'required|numeric|between:0,100',
-            'rincian_nilai.kelengkapan_laporan' => 'required|numeric|between:0,100',
-            'rincian_nilai.kerapian_dokumentasi' => 'required|numeric|between:0,100',
-            'rincian_nilai.analisis_penugasan' => 'required|numeric|between:0,100',
-            'rincian_nilai.ketertiban_akhir' => 'required|numeric|between:0,100',
+            'rincian_nilai' => 'required|array|min:1',
         ]);
 
-        if ($validator->fails()) {
+        if ($baseValidator->fails()) {
             return response()->json([
                 'success' => false,
-                'errors' => $validator->errors()
+                'errors' => $baseValidator->errors()
+            ], 422);
+        }
+
+        $rawScores = $request->input('rincian_nilai', []);
+        $activeCriteria = MasterPenilaian::query()
+            ->where('aktif', true)
+            ->orderBy('urutan')
+            ->orderBy('id')
+            ->get();
+
+        $hasLegacyKeys = is_array($rawScores) && collect(array_keys(self::RUBRIC))
+            ->every(fn (string $key) => array_key_exists($key, $rawScores));
+
+        $scoreRules = [];
+        $scoreAttributes = [];
+        $resolvedCriteria = [];
+
+        if (! $hasLegacyKeys && $activeCriteria->isNotEmpty()) {
+            foreach ($activeCriteria as $criterion) {
+                $idKey = (string) $criterion->id;
+                $codeKey = is_string($criterion->kode) && $criterion->kode !== '' ? $criterion->kode : null;
+                $inputKey = array_key_exists($idKey, $rawScores)
+                    ? $idKey
+                    : ($codeKey && array_key_exists($codeKey, $rawScores) ? $codeKey : $idKey);
+
+                $scoreRules["rincian_nilai.{$inputKey}"] = 'required|numeric|between:0,100';
+                $scoreAttributes["rincian_nilai.{$inputKey}"] = $criterion->pertanyaan ?: "Aspek #{$idKey}";
+                $resolvedCriteria[] = [
+                    'storage_key' => $idKey,
+                    'input_key' => $inputKey,
+                    'id' => $criterion->id,
+                    'kode' => $criterion->kode,
+                    'pertanyaan' => $criterion->pertanyaan,
+                    'aspek' => $criterion->pertanyaan,
+                    'bobot' => (float) $criterion->bobot,
+                ];
+            }
+        } else {
+            foreach (self::RUBRIC as $key => $criteria) {
+                $scoreRules["rincian_nilai.{$key}"] = 'required|numeric|between:0,100';
+                $scoreAttributes["rincian_nilai.{$key}"] = $criteria['aspek'];
+                $resolvedCriteria[] = [
+                    'storage_key' => $key,
+                    'input_key' => $key,
+                    'id' => null,
+                    'kode' => $key,
+                    'pertanyaan' => $criteria['aspek'],
+                    'aspek' => $criteria['aspek'],
+                    'bobot' => (float) $criteria['bobot'],
+                ];
+            }
+        }
+
+        $scoreValidator = Validator::make($request->all(), $scoreRules, [], $scoreAttributes);
+        if ($scoreValidator->fails()) {
+            return response()->json([
+                'success' => false,
+                'errors' => $scoreValidator->errors()
             ], 422);
         }
 
@@ -211,19 +265,22 @@ class PenilaianController extends Controller
             }
         }
 
-        if ($report && $report->status_laporan !== 'Disetujui') {
+        if ($report && strtolower(trim((string) $report->status_laporan)) === 'revisi') {
             return response()->json([
                 'success' => false,
-                'message' => 'Laporan harus disetujui sebelum dapat dinilai.',
+                'message' => 'Laporan berstatus Revisi belum dapat dinilai sebelum diperbaiki.',
             ], 422);
         }
 
         $rubric = [];
         $total = 0;
-        foreach (self::RUBRIC as $key => $criteria) {
-            $score = (float) $request->input("rincian_nilai.{$key}");
+        foreach ($resolvedCriteria as $criteria) {
+            $score = (float) $request->input("rincian_nilai.{$criteria['input_key']}");
             $weightedScore = round($score * $criteria['bobot'] / 100, 2);
-            $rubric[$key] = [
+            $rubric[$criteria['storage_key']] = [
+                'id' => $criteria['id'],
+                'kode' => $criteria['kode'],
+                'pertanyaan' => $criteria['pertanyaan'],
                 'aspek' => $criteria['aspek'],
                 'nilai' => $score,
                 'bobot' => $criteria['bobot'],
@@ -233,11 +290,11 @@ class PenilaianController extends Controller
         }
         $total = round($total, 2);
         $predicate = match (true) {
-            $total >= 85 => 'A (Sangat Baik)',
-            $total >= 75 => 'B+ (Baik)',
-            $total >= 65 => 'B (Cukup Baik)',
-            $total >= 50 => 'C (Perlu Evaluasi)',
-            default => 'D (Kurang)',
+            $total >= 80 => 'A (Sangat Baik)',
+            $total >= 66 => 'B (Baik)',
+            $total >= 55 => 'C (Cukup)',
+            $total >= 45 => 'D (Kurang)',
+            default => 'E (Sangat Kurang)',
         };
 
         $penilaian = DB::transaction(function () use ($request, $report, $rubric, $total, $predicate) {
@@ -269,6 +326,9 @@ class PenilaianController extends Controller
             if ($report) {
                 $report->nilai_laporan = $total;
                 $report->tanggal_dinilai = now();
+                if ($report->status_laporan !== 'Selesai') {
+                    $report->status_laporan = 'Disetujui';
+                }
                 $report->save();
             }
 

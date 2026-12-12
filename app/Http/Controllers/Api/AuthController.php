@@ -190,7 +190,6 @@ class AuthController extends Controller
         $name = $validated['nama'] ?? $validated['name'] ?? null;
         if (!empty($name)) {
             $user->name = $name;
-            $user->nama = $name;
         }
 
         if (!empty($validated['email'])) {

@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Services\InternshipStatusService;
 use Closure;
 use Illuminate\Http\Request;
 
@@ -14,6 +15,10 @@ class RequireActiveInternship
         // Admin and pembimbing access is governed by the role middleware.
         if ($user && ! in_array(strtolower((string) $user->role), ['peserta', 'pemagang', 'calon pemagang'], true)) {
             return $next($request);
+        }
+
+        if ($user) {
+            InternshipStatusService::syncPeriodStatuses();
         }
 
         $isActive = $user && (

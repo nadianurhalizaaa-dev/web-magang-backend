@@ -4,15 +4,29 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\PdfFinalSetting;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 
 class PdfFinalSettingsController extends Controller
 {
+    private function ensureTableExists(): void
+    {
+        if (! Schema::hasTable('pdf_final_settings')) {
+            Schema::create('pdf_final_settings', function (Blueprint $table) {
+                $table->unsignedTinyInteger('id')->primary();
+                $table->string('signature_path');
+                $table->timestamps();
+            });
+        }
+    }
+
     public function show(): JsonResponse
     {
+        $this->ensureTableExists();
         $setting = PdfFinalSetting::find(1);
         $disk = Storage::disk('local');
         $configured = $setting && $disk->exists($setting->signature_path);
@@ -25,6 +39,7 @@ class PdfFinalSettingsController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        $this->ensureTableExists();
         $validator = Validator::make($request->all(), [
             'signature' => ['required', 'image', 'mimes:png,jpg,jpeg', 'max:5120'],
         ]);
@@ -78,6 +93,7 @@ class PdfFinalSettingsController extends Controller
 
     public function signature()
     {
+        $this->ensureTableExists();
         $setting = PdfFinalSetting::find(1);
         $path = $setting?->signature_path;
         $disk = Storage::disk('local');

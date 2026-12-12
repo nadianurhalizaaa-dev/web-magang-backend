@@ -8,6 +8,7 @@ use App\Models\CompanyProfile;
 use App\Models\KomentarAplikasi;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 
 class BerandaController extends Controller
@@ -21,12 +22,17 @@ class BerandaController extends Controller
     public function index(): JsonResponse
     {
         $profil = CompanyProfile::first();
-        $alumni = AlumniMagang::latest()->get();
+        $hasAlumniStatus = Schema::hasColumn('alumni_magang', 'status');
+        $alumniQuery = AlumniMagang::query();
+        if ($hasAlumniStatus) {
+            $alumniQuery->where('status', 'published');
+        }
+        $alumni = (clone $alumniQuery)->latest()->get();
         $komentar = KomentarAplikasi::with('user:id,name,email')->where('status', 'published')->latest()->get();
 
         // Calculate dynamic summary stats
-        $totalAlumni = AlumniMagang::count();
-        $totalInstansi = AlumniMagang::distinct('asal_instansi')->count('asal_instansi');
+        $totalAlumni = (clone $alumniQuery)->count();
+        $totalInstansi = (clone $alumniQuery)->distinct('asal_instansi')->count('asal_instansi');
 
         return response()->json([
             'status' => 'success',
@@ -43,6 +49,7 @@ class BerandaController extends Controller
                     'email' => $profil->email,
                     'telepon' => $profil->telepon,
                     'website' => $profil->website,
+                    'instagram' => $profil->instagram,
                 ] : null,
                 'statistik' => [
                     'total_alumni' => $totalAlumni,
@@ -64,6 +71,9 @@ class BerandaController extends Controller
     public function getAlumni(Request $request): JsonResponse
     {
         $query = AlumniMagang::query();
+        if (Schema::hasColumn('alumni_magang', 'status')) {
+            $query->where('status', 'published');
+        }
 
         if ($request->has('search') && !empty($request->search)) {
             $search = $request->search;

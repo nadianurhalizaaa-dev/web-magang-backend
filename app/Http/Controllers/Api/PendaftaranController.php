@@ -3,13 +3,19 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
+use App\Mail\PendaftaranBaruMail;
+use App\Mail\SuratPenerimaanMail;
 use App\Models\Magang;
 use App\Models\Pendaftaran;
+use App\Services\GmailApiMailer;
+use App\Services\InternshipStatusService;
+use App\Services\WhatsAppService;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 
@@ -18,6 +24,7 @@ class PendaftaranController extends Controller
     // Admin views all
     public function index()
     {
+        InternshipStatusService::syncPeriodStatuses();
         $pendaftarans = Pendaftaran::with(['user', 'periode', 'pembimbing'])->get();
         return response()->json(['data' => $pendaftarans]);
     }
@@ -92,6 +99,40 @@ class PendaftaranController extends Controller
         ]);
     }
 
+    // Admin deletes the internship application while keeping the participant account.
+    public function destroy($id)
+    {
+        $pendaftaran = Pendaftaran::find($id);
+        if (! $pendaftaran) {
+            return response()->json(['message' => 'Data pendaftaran tidak ditemukan.'], 404);
+        }
+
+        $files = array_filter([
+            $pendaftaran->file_surat_pengantar,
+            $pendaftaran->file_surat_balasan,
+            $pendaftaran->penilaian_akhir_pdf,
+        ]);
+
+        DB::transaction(function () use ($pendaftaran) {
+            $pendaftaran->delete();
+        });
+
+        foreach ($files as $file) {
+            $relativePath = str_starts_with($file, 'storage/')
+                ? substr($file, strlen('storage/'))
+                : $file;
+            if (str_starts_with($relativePath, 'surat_pengantar/')
+                || str_starts_with($relativePath, 'surat_balasan/')
+                || str_starts_with($relativePath, 'penilaian_akhir/')) {
+                Storage::disk('public')->delete($relativePath);
+            }
+        }
+
+        return response()->json([
+            'message' => 'Data pendaftaran berhasil dihapus. Akun peserta tetap tersimpan.',
+        ]);
+    }
+
     private function findManageableRegistration(Request $request, $id): Pendaftaran
     {
         $pendaftaran = Pendaftaran::with('user')->find($id);
@@ -127,6 +168,7 @@ class PendaftaranController extends Controller
     // User views own registration
     public function myRegistration()
     {
+        InternshipStatusService::syncPeriodStatuses();
         $user = Auth::user();
         $pendaftaran = Pendaftaran::with(['user', 'periode', 'pembimbing'])->where('user_id', $user->id)->first();
         return response()->json(['data' => $pendaftaran]);
@@ -160,9 +202,55 @@ class PendaftaranController extends Controller
         }
 
         $pendaftaran->surat_balasan_diterima_at = now();
+        if ($resolved = InternshipStatusService::resolveStatusForRegistration($pendaftaran)) {
+            $pendaftaran->status = $resolved;
+        }
+
         $pendaftaran->save();
 
         return $disk->download($relativePath, basename($relativePath));
+    }
+
+    public function previewReplyLetter($id)
+    {
+        $pendaftaran = Pendaftaran::with(['user', 'periode'])->findOrFail($id);
+        $storedPath = (string) $pendaftaran->file_surat_balasan;
+
+        if (str_starts_with($storedPath, 'storage/surat_balasan/')) {
+            $relativePath = 'surat_balasan/' . basename($storedPath);
+            $disk = Storage::disk('public');
+            if ($disk->exists($relativePath)) {
+                return response()->file($disk->path($relativePath), [
+                    'Content-Type' => 'application/pdf',
+                    'Content-Disposition' => 'inline; filename="' . basename($relativePath) . '"',
+                ]);
+            }
+
+            $legacyDisk = Storage::disk('local');
+            $legacyPath = 'public/' . $relativePath;
+            if ($legacyDisk->exists($legacyPath)) {
+                return response()->file($legacyDisk->path($legacyPath), [
+                    'Content-Type' => 'application/pdf',
+                    'Content-Disposition' => 'inline; filename="' . basename($relativePath) . '"',
+                ]);
+            }
+        }
+
+        if (! class_exists(\Barryvdh\DomPDF\Facade\Pdf::class)) {
+            return response()->json([
+                'message' => 'Berkas surat belum tersedia dan fitur pembuat PDF belum terpasang.',
+            ], 422);
+        }
+
+        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('surat.penerimaan', [
+            'pendaftaran' => $pendaftaran,
+            'tanggalSurat' => now(),
+        ])->setPaper('a4');
+
+        return response($pdf->output(), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'inline; filename="pratinjau-surat-penerimaan-' . $pendaftaran->id . '.pdf"',
+        ]);
     }
 
     public function downloadSuratPengantar()
@@ -289,7 +377,34 @@ class PendaftaranController extends Controller
         ]);
         $pendaftaran->load(['user', 'periode', 'pembimbing']);
 
-        return response()->json(['data' => $pendaftaran, 'message' => 'Pendaftaran berhasil dikirim']);
+        $adminEmail = config('mail.admin_address');
+        $suratPengantarUrl = Storage::disk('public')->url('surat_pengantar/' . $filename);
+        $emailNotification = $this->sendEmailWithGmailFallback(
+            $adminEmail,
+            new PendaftaranBaruMail($pendaftaran, $suratPengantarUrl),
+            'Pendaftaran Magang Baru - ' . ($pendaftaran->user->name ?? 'Peserta'),
+            'emails.pendaftaran-baru',
+            [
+                'pendaftaran' => $pendaftaran,
+                'fileSuratPengantarUrl' => $suratPengantarUrl,
+                'loginUrl' => rtrim((string) config('services.frontend.url'), '/') . '/login',
+            ],
+            'Pendaftaran tersimpan, tetapi email notifikasi admin gagal dikirim.',
+        );
+        $adminWhatsAppNotification = WhatsAppService::createAdminRegistrationLink(
+            (string) config('services.whatsapp.admin_number', ''),
+            (string) ($pendaftaran->user->name ?? 'Peserta'),
+            $pendaftaran->user->nim,
+            (string) ($pendaftaran->asal_instansi ?? '-'),
+            (string) ($pendaftaran->periode->nama_periode ?? '-'),
+        );
+
+        return response()->json([
+            'data' => $pendaftaran,
+            'message' => 'Pendaftaran berhasil dikirim',
+            'email_notification' => $emailNotification,
+            'admin_whatsapp_notification' => $adminWhatsAppNotification,
+        ]);
     }
 
     // Admin updates status
@@ -306,21 +421,174 @@ class PendaftaranController extends Controller
         ]);
 
         $pendaftaran = Pendaftaran::findOrFail($id);
+        $hasEmailTimestamp = Schema::hasColumn('pendaftarans', 'surat_balasan_email_terkirim_at');
+        $statusSebelumnya = $pendaftaran->status;
+        $baruDiterima = ! in_array($statusSebelumnya, ['Pemagang Aktif', 'Alumni'], true)
+            && $request->status === 'Pemagang Aktif';
+
         $pendaftaran->status = $request->status;
         $pendaftaran->pembimbing_id = $request->pembimbing_id;
         $pendaftaran->tanggal_selesai = $request->tanggal_selesai;
 
+        $suratBaru = false;
         if ($request->hasFile('file_surat_balasan')) {
             $file = $request->file('file_surat_balasan');
             $filename = time() . '_' . $file->getClientOriginalName();
             $file->storeAs('surat_balasan', $filename, 'public');
             $pendaftaran->file_surat_balasan = 'storage/surat_balasan/' . $filename;
             $pendaftaran->surat_balasan_diterima_at = null;
+            if ($hasEmailTimestamp) {
+                $pendaftaran->surat_balasan_email_terkirim_at = null;
+            }
+            $suratBaru = true;
+        } elseif ($request->status === 'Pemagang Aktif') {
+            if ($baruDiterima && $hasEmailTimestamp) {
+                $pendaftaran->surat_balasan_email_terkirim_at = null;
+            }
+            $existingRelative = $pendaftaran->file_surat_balasan
+                ? 'surat_balasan/' . basename($pendaftaran->file_surat_balasan)
+                : null;
+            $suratTersedia = $existingRelative && Storage::disk('public')->exists($existingRelative);
+
+            if (($baruDiterima || ! $suratTersedia) && class_exists(\Barryvdh\DomPDF\Facade\Pdf::class)) {
+                $pendaftaran->load(['user', 'periode']);
+                $filename = 'surat-penerimaan-' . $pendaftaran->id . '-' . now()->format('YmdHis') . '.pdf';
+                $relativePath = 'surat_balasan/' . $filename;
+                $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('surat.penerimaan', [
+                    'pendaftaran' => $pendaftaran,
+                    'tanggalSurat' => now(),
+                ])->setPaper('a4');
+                Storage::disk('public')->put($relativePath, $pdf->output());
+                $pendaftaran->file_surat_balasan = 'storage/' . $relativePath;
+                $pendaftaran->surat_balasan_diterima_at = null;
+                $suratBaru = true;
+            }
+        }
+
+        if ($resolved = InternshipStatusService::resolveStatusForRegistration($pendaftaran)) {
+            $pendaftaran->status = $resolved;
         }
 
         $pendaftaran->save();
 
-        return response()->json(['data' => $pendaftaran, 'message' => 'Status pendaftaran berhasil diupdate']);
+        $emailNotification = ['sent' => false];
+        $perluKirimEmail = $suratBaru || ! $hasEmailTimestamp || empty($pendaftaran->surat_balasan_email_terkirim_at);
+
+        if ($request->status === 'Pemagang Aktif' && $perluKirimEmail) {
+            $pendaftaran->loadMissing(['user', 'periode']);
+            $recipient = $pendaftaran->user->email ?? null;
+            $relativePath = $pendaftaran->file_surat_balasan
+                ? 'surat_balasan/' . basename($pendaftaran->file_surat_balasan)
+                : null;
+            $attachmentFullPath = ($relativePath && Storage::disk('public')->exists($relativePath))
+                ? Storage::disk('public')->path($relativePath)
+                : null;
+
+            $emailNotification = $this->sendEmailWithGmailFallback(
+                $recipient,
+                new SuratPenerimaanMail($pendaftaran, $relativePath),
+                'Surat Penerimaan Magang - ' . ($pendaftaran->user->name ?? 'Peserta'),
+                'emails.surat-penerimaan',
+                [
+                    'pendaftaran' => $pendaftaran,
+                    'loginUrl' => rtrim((string) config('services.frontend.url'), '/') . '/login',
+                ],
+                'Status tersimpan, tetapi email peserta gagal dikirim. Periksa konfigurasi SMTP / Gmail Anda.',
+                $attachmentFullPath,
+                $attachmentFullPath ? 'Surat_Penerimaan_Magang.pdf' : null,
+            );
+
+            if ($emailNotification['sent'] && $hasEmailTimestamp) {
+                $pendaftaran->surat_balasan_email_terkirim_at = now();
+                if ($resolved = InternshipStatusService::resolveStatusForRegistration($pendaftaran)) {
+            $pendaftaran->status = $resolved;
+        }
+
+        $pendaftaran->save();
+            }
+        } elseif ($request->status === 'Pemagang Aktif') {
+            $emailNotification['already_sent'] = true;
+        }
+
+        $updatedPendaftaran = $pendaftaran->fresh(['user', 'periode', 'pembimbing']);
+        $whatsappNotification = null;
+        if ($request->status === 'Pemagang Aktif') {
+            $whatsappNotification = WhatsAppService::createAcceptanceLink(
+                (string) ($updatedPendaftaran->user->no_hp ?? ''),
+                (string) ($updatedPendaftaran->user->name ?? 'Peserta'),
+            );
+        }
+
+        return response()->json([
+            'data' => $updatedPendaftaran,
+            'message' => 'Status pendaftaran berhasil diupdate',
+            'email_notification' => $emailNotification,
+            'whatsapp_notification' => $whatsappNotification,
+        ]);
+    }
+
+    private function sendEmailWithGmailFallback(
+        ?string $recipient,
+        \Illuminate\Mail\Mailable $mailable,
+        string $subject,
+        string $view,
+        array $viewData,
+        string $failureMessage,
+        ?string $attachmentPath = null,
+        ?string $attachmentName = null,
+    ): array {
+        $result = ['sent' => false];
+
+        if (! $recipient) {
+            $result['message'] = 'Alamat email tujuan tidak tersedia.';
+            return $result;
+        }
+
+        try {
+            Mail::to($recipient)->send($mailable);
+            $result['sent'] = true;
+            $result['method'] = 'smtp';
+            return $result;
+        } catch (\Throwable $smtpException) {
+            Log::warning('SMTP failed, trying Gmail API fallback.', [
+                'recipient' => $recipient,
+                'error' => $smtpException->getMessage(),
+            ]);
+
+            try {
+                $credentialsPath = storage_path('app/google/credentials.json');
+                $tokenPath = storage_path('app/google/token.json');
+                if (! class_exists(\Google\Client::class) || ! file_exists($credentialsPath) || ! file_exists($tokenPath)) {
+                    throw new \RuntimeException('Gmail API credentials/token or google/apiclient not configured.');
+                }
+
+                $htmlBody = view($view, $viewData)->render();
+                $sent = (new GmailApiMailer())->send(
+                    $recipient,
+                    $subject,
+                    $htmlBody,
+                    null,
+                    $attachmentPath,
+                    $attachmentName,
+                );
+
+                if (! $sent) {
+                    throw new \RuntimeException('Gmail API send returned false.');
+                }
+
+                $result['sent'] = true;
+                $result['method'] = 'gmail_api';
+                return $result;
+            } catch (\Throwable $apiException) {
+                Log::error('Failed to send email via SMTP and Gmail API.', [
+                    'recipient' => $recipient,
+                    'smtp_error' => $smtpException->getMessage(),
+                    'api_error' => $apiException->getMessage(),
+                ]);
+                $result['message'] = $failureMessage;
+                return $result;
+            }
+        }
     }
 
     // Pemagang membatalkan pendaftaran
@@ -339,6 +607,10 @@ class PendaftaranController extends Controller
         }
 
         $pendaftaran->status = 'Dibatalkan';
+        if ($resolved = InternshipStatusService::resolveStatusForRegistration($pendaftaran)) {
+            $pendaftaran->status = $resolved;
+        }
+
         $pendaftaran->save();
 
         return response()->json([

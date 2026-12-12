@@ -19,6 +19,7 @@ class Logbook extends Model
         'judul_kegiatan',
         'deskripsi_kegiatan',
         'foto_kegiatan',
+        'video_kegiatan',
         'link_video',
         'status',
         'catatan_pembimbing',
@@ -28,6 +29,7 @@ class Logbook extends Model
 
     protected $appends = [
         'foto_url',
+        'video_url',
     ];
 
     protected $casts = [
@@ -38,6 +40,11 @@ class Logbook extends Model
     public function getFotoUrlAttribute(): ?string
     {
         return $this->foto_kegiatan ? '/storage/' . ltrim($this->foto_kegiatan, '/') : null;
+    }
+
+    public function getVideoUrlAttribute(): ?string
+    {
+        return $this->video_kegiatan ? '/storage/' . ltrim($this->video_kegiatan, '/') : null;
     }
 
     public function user(): BelongsTo

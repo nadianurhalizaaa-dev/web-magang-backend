@@ -10,6 +10,7 @@ use App\Models\KomentarAplikasi;
 use Illuminate\Contracts\Validation\Validator as ValidatorContract;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
@@ -48,6 +49,7 @@ class LandingPageManagementController extends Controller
             'email' => 'nullable|email|max:255',
             'telepon' => 'nullable|string|max:255',
             'website' => 'nullable|string|max:255',
+            'instagram' => 'nullable|string|max:255',
         ]);
 
         if ($validator->fails()) {
@@ -66,27 +68,40 @@ class LandingPageManagementController extends Controller
 
     public function storeAlumni(Request $request): JsonResponse
     {
-        $validator = Validator::make($request->all(), $this->alumniRules());
-        if ($validator->fails()) {
-            return $this->validationError($validator, 'Validasi data alumni gagal');
-        }
-
-        $alumni = AlumniMagang::create($validator->validated());
-
-        return $this->success('Data alumni berhasil ditambahkan', $alumni, 201);
+        return response()->json([
+            'status' => 'error',
+            'message' => 'Data alumni diisi oleh peserta setelah masa magang selesai. Admin hanya dapat menyembunyikan atau menghapus data alumni.',
+        ], 403);
     }
 
     public function updateAlumni(Request $request, $id): JsonResponse
     {
+        return response()->json([
+            'status' => 'error',
+            'message' => 'Data alumni diisi oleh peserta setelah masa magang selesai. Admin hanya dapat menyembunyikan atau menghapus data alumni.',
+        ], 403);
+    }
+
+    public function updateAlumniStatus(Request $request, $id): JsonResponse
+    {
+        if (! Schema::hasColumn('alumni_magang', 'status')) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Kolom status alumni belum dimigrasi. Jalankan php artisan migrate.',
+            ], 500);
+        }
+
         $alumni = AlumniMagang::findOrFail($id);
-        $validator = Validator::make($request->all(), $this->alumniRules(true));
+        $validator = Validator::make($request->all(), [
+            'status' => ['required', 'string', Rule::in(['published', 'hidden'])],
+        ]);
         if ($validator->fails()) {
-            return $this->validationError($validator, 'Validasi data alumni gagal');
+            return $this->validationError($validator, 'Validasi status alumni gagal');
         }
 
         $alumni->update($validator->validated());
 
-        return $this->success('Data alumni berhasil diperbarui', $alumni->refresh());
+        return $this->success('Status tampilan alumni berhasil diperbarui', $alumni->refresh());
     }
 
     public function destroyAlumni($id): JsonResponse
@@ -189,19 +204,6 @@ class LandingPageManagementController extends Controller
         KomentarAplikasi::findOrFail($id)->delete();
 
         return $this->success('Komentar berhasil dihapus');
-    }
-
-    private function alumniRules(bool $partial = false): array
-    {
-        $required = $partial ? 'sometimes|required' : 'required';
-
-        return [
-            'nama' => "$required|string|max:255",
-            'asal_instansi' => "$required|string|max:255",
-            'jurusan' => "$required|string|max:255",
-            'periode_magang' => "$required|string|max:255",
-            'kesan_pesan' => "$required|string",
-        ];
     }
 
     private function aktivitasRules(bool $partial = false): array
